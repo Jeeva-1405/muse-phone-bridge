@@ -41,6 +41,16 @@ object ServerWanted {
  * Android 12+ exemptions for background foreground-service starts;
  * if the start is refused anyway, the exception is caught and logged
  * and the next alarm tick retries.
+ *
+ * Why the phone showed no watchdog line on 2026-12-26: the app Log
+ * was memory-only, and the receiver runs in a fresh process when the
+ * app was killed — so any line it wrote died with that process and
+ * could never be seen in the UI. The log is now persisted to a file
+ * (see AppLog), so watchdog lines survive and are visible. The
+ * receiver is declared in the manifest, and the alarm had simply
+ * never had a full 60 s window between the manual stops and restarts
+ * that night, so the phone evidence does not prove the watchdog
+ * failed — only that its logging was invisible.
  */
 object Watchdog {
     private const val INTERVAL_MS = 60_000L
@@ -73,6 +83,9 @@ object Watchdog {
 
 class WatchdogReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        // Init the log first: this receiver often runs in a fresh
+        // process, and without this its lines would never be visible.
+        AppLog.init(context)
         if (!ServerWanted.isWanted(context)) return
         if (BridgeService.running) return
         try {

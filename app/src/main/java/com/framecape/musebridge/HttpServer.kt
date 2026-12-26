@@ -71,6 +71,14 @@ class BridgeHttpServer(
     // ---------- NanoHTTPD plumbing ----------
 
     override fun serve(session: IHTTPSession): Response {
+        // Log every request as it arrives: this is the diagnostic that
+        // proves whether a request reached the server at all. (On
+        // 2026-12-26 the VM's /health requests over Tailscale got an
+        // empty reply with nothing in the log — the requests never
+        // reached NanoHTTPD, because the server was bound to one IP.)
+        AppLog.add(
+            "HTTP ${session.method} ${session.uri} from ${session.remoteIpAddress}"
+        )
         return try {
             route(session)
         } catch (e: Exception) {
@@ -389,32 +397,7 @@ class BridgeHttpServer(
     }
 }
 
-/** Prefer a Tailscale address (100.64.0.0/10), else the Wi-Fi address. */
-fun pickBindHost(): String {
-    try {
-        val ifaces = NetworkInterface.getNetworkInterfaces()
-        var wifi: String? = null
-        while (ifaces.hasMoreElements()) {
-            val ni = ifaces.nextElement()
-            if (!ni.isUp || ni.isLoopback) continue
-            for (addr in ni.inetAddresses) {
-                if (addr is Inet4Address && !addr.isLoopbackAddress) {
-                    val ip = addr.hostAddress ?: continue
-                    if (ip.startsWith("100.")) {
-                        val second = ip.split(".").getOrNull(1)?.toIntOrNull()
-                        if (second != null && second in 64..127) return ip
-                    }
-                    if (wifi == null) wifi = ip
-                }
-            }
-        }
-        return wifi ?: "0.0.0.0"
-    } catch (e: Exception) {
-        return "0.0.0.0"
-    }
-}
-
-/** All IPv4 addresses on the phone, for display (Wi-Fi + Tailscale). */
+/** All IPv4 addresses on the phone, Tailscale (100.64/10) first, for display. */
 fun allIPv4Addresses(): List<String> {
     val out = ArrayList<String>()
     try {
@@ -431,5 +414,14 @@ fun allIPv4Addresses(): List<String> {
     } catch (e: Exception) {
         // Ignore; the caller shows "—".
     }
-    return out
+    return out.sortedWith(
+        compareByDescending<String> { isTailscaleAddress(it) }.thenBy { it }
+    )
+}
+
+/** True for a Tailscale address (100.64.0.0/10). */
+fun isTailscaleAddress(ip: String): Boolean {
+    val parts = ip.split(".")
+    val second = parts.getOrNull(1)?.toIntOrNull() ?: return false
+    return parts.getOrNull(0) == "100" && second in 64..127
 }

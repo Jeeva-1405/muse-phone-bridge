@@ -48,16 +48,61 @@ object TokenStore {
     }
 }
 
-/** Tiny in-app log so the user can see what the server is doing. */
+/**
+ * Tiny in-app log so the user can see what the server is doing.
+ *
+ * Persisted to a file in internal storage, not just memory: the
+ * watchdog receiver runs in a fresh process when the app was killed,
+ * and a memory-only log would lose its lines (and any exception it
+ * logs) the moment that process ends. Every line is appended to the
+ * file as it is written; on init the last 100 lines are loaded back
+ * into memory and the file is trimmed to them.
+ */
 object AppLog {
+    private const val FILE_NAME = "bridge_log.txt"
+    private const val MAX_LINES = 100
+
     private val lines = ArrayDeque<String>()
     private var listener: ((String) -> Unit)? = null
+    private var logFile: java.io.File? = null
+
+    /**
+     * Call once from any component that has a Context (MainActivity,
+     * BridgeService, WatchdogReceiver) so the log survives process
+     * death. Safe to call repeatedly; only the first call wins.
+     */
+    @Synchronized
+    fun init(context: Context) {
+        if (logFile != null) return
+        val file = java.io.File(context.filesDir, FILE_NAME)
+        logFile = file
+        if (lines.isEmpty()) {
+            try {
+                lines.addAll(file.readLines().takeLast(MAX_LINES))
+            } catch (e: Exception) {
+                // No log file yet, or unreadable — start empty.
+            }
+            // Trim the file to the lines we are keeping.
+            try {
+                file.writeText(lines.joinToString("\n") + if (lines.isEmpty()) "" else "\n")
+            } catch (e: Exception) {
+                // Logging must never break the app.
+            }
+        }
+    }
 
     @Synchronized
     fun add(line: String) {
         lines.addLast(line)
-        if (lines.size > 100) lines.removeFirst()
+        while (lines.size > MAX_LINES) lines.removeFirst()
         listener?.invoke(line)
+        logFile?.let { file ->
+            try {
+                file.appendText(line + "\n")
+            } catch (e: Exception) {
+                // Logging must never break the app.
+            }
+        }
     }
 
     @Synchronized

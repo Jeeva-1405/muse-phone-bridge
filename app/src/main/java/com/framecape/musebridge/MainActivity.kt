@@ -112,6 +112,7 @@ class MainActivity : AppCompatActivity() {
             startActivity(intent)
         }
 
+        AppLog.init(applicationContext)
         AppLog.setListener { line ->
             runOnUiThread {
                 logText.append(line + "\n")
@@ -136,8 +137,12 @@ class MainActivity : AppCompatActivity() {
         statusText.text =
             if (running) "Status: RUNNING" else "Status: stopped"
         addressText.text =
-            "Address: " + (BridgeService.listenAddress?.let { "http://$it" }
-                ?: allIPv4Addresses().joinToString(", ").ifEmpty { "—" })
+            if (running && BridgeService.listenAddresses.isNotEmpty()) {
+                "Address: " + BridgeService.listenAddresses.joinToString(", ") { "http://$it" }
+            } else {
+                "Address: " + (BridgeService.listenAddress?.let { "http://$it" }
+                    ?: allIPv4Addresses().joinToString(", ").ifEmpty { "—" })
+            }
         val checks = ArrayList<String>()
         checks.add(
             if (isAccessibilityEnabled()) "Accessibility: ON"

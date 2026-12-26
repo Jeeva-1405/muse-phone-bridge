@@ -26,13 +26,18 @@ class BridgeService : Service() {
 
         var running = false
             private set
+        /** "ip:port" of the first address (Tailscale first) — kept for the notification. */
         var listenAddress: String? = null
+            private set
+        /** "ip:port" for every local address, Tailscale first. */
+        var listenAddresses: List<String> = emptyList()
             private set
     }
 
     private var server: BridgeHttpServer? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        AppLog.init(this)
         if (server != null) {
             // Already running (e.g. START tapped twice quickly): do not
             // create a second server — the second bind would fail with
@@ -46,22 +51,36 @@ class BridgeService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        val host = pickBindHost()
+        // Bind the wildcard, not one picked IP. Binding only the
+        // Tailscale address did not serve requests over Tailscale:
+        // on 2026-12-26 the VM's /health requests got "Empty reply
+        // from server" while the app claimed to be bound to the
+        // Tailscale IP — the connection was accepted somewhere in
+        // the Tailscale stack but never reached NanoHTTPD. The
+        // wildcard listens on every interface (Tailscale, Wi-Fi,
+        // loopback), so it answers however the request is forwarded.
+        // The phone has no public IP, so this is still private-network
+        // only; the bearer token check is unchanged.
+        val addresses = allIPv4Addresses()
+        val display = addresses.firstOrNull() ?: "0.0.0.0"
         createChannel()
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Muse Bridge running")
-            .setContentText("Listening on $host:$PORT — Muse can drive this phone")
+            .setContentText("Listening on $display:$PORT — Muse can drive this phone")
             .setSmallIcon(android.R.drawable.ic_dialog_info)
             .setOngoing(true)
             .build()
         startForeground(NOTIFICATION_ID, notification)
         return try {
-            val http = BridgeHttpServer(host, PORT, token, this)
+            val http = BridgeHttpServer("0.0.0.0", PORT, token, this)
             http.start()
             server = http
             running = true
-            listenAddress = "$host:$PORT"
-            AppLog.add("Bridge running on $host:$PORT (token required)")
+            listenAddresses = addresses.map { "$it:$PORT" }
+            listenAddress = listenAddresses.firstOrNull()
+            AppLog.add(
+                "Bridge running on ${listenAddresses.joinToString(", ")} (token required)"
+            )
             // The user wants the server: remember it, and arm the
             // watchdog so a system kill restarts it.
             ServerWanted.set(this, true)
@@ -100,6 +119,7 @@ class BridgeService : Service() {
         server = null
         running = false
         listenAddress = null
+        listenAddresses = emptyList()
         AppLog.add("Bridge stopped")
         // Deliberately do NOT cancel the watchdog or clear the wanted
         // flag here: onDestroy also runs when the system kills the
