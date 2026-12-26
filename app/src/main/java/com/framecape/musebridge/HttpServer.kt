@@ -33,7 +33,7 @@ import java.util.concurrent.atomic.AtomicReference
  *   POST /api/devices    -> phone status
  *   GET  /health         -> {"ok": true} (no auth; nothing sensitive)
  *
- * Every /api/* call needs `Authorization: Bearer <token>`. The token is
+ * Every API call needs `Authorization: Bearer <token>`. The token is
  * the one the user saved in the app. Without it: 401.
  *
  * Safety gate (same as the laptop leg): tapping an element whose label

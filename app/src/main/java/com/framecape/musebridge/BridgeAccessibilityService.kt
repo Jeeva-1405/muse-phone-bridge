@@ -303,10 +303,33 @@ class BridgeAccessibilityService : AccessibilityService() {
                 object : TakeScreenshotCallback {
                     override fun onSuccess(result: ScreenshotResult) {
                         try {
-                            val out = ByteArrayOutputStream()
-                            result.bitmap.compress(
-                                android.graphics.Bitmap.CompressFormat.PNG, 100, out
+                            // ScreenshotResult has no getBitmap() on API
+                            // 30-35: it carries a HardwareBuffer. Wrap it,
+                            // copy it to a software bitmap, then encode.
+                            val buffer = result.hardwareBuffer
+                            val hwBitmap = android.graphics.Bitmap
+                                .wrapHardwareBuffer(buffer, result.colorSpace)
+                            if (hwBitmap == null) {
+                                buffer.close()
+                                callback(null)
+                                return
+                            }
+                            val bitmap = hwBitmap.copy(
+                                android.graphics.Bitmap.Config.ARGB_8888,
+                                false
                             )
+                            hwBitmap.recycle()
+                            buffer.close()
+                            if (bitmap == null) {
+                                callback(null)
+                                return
+                            }
+                            val out = ByteArrayOutputStream()
+                            bitmap.compress(
+                                android.graphics.Bitmap.CompressFormat.PNG,
+                                100, out
+                            )
+                            bitmap.recycle()
                             callback(out.toByteArray())
                         } catch (e: Exception) {
                             callback(null)
