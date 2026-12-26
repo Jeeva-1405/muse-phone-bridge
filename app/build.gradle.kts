@@ -34,7 +34,8 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("androidx.core:core-ktx:1.13.1")
     // Tiny embedded HTTP server — the phone-side of the bridge.
-    implementation("org.nanohttpd:nanohttpd:2.3.2")
+    // 2.3.1 is the latest release on Maven Central (2.3.2 does not exist).
+    implementation("org.nanohttpd:nanohttpd:2.3.1")
     // Encrypted storage for the bridge token (falls back to plain prefs
     // if the keystore is unavailable — see TokenStore.kt).
     implementation("androidx.security:security-crypto:1.1.0-alpha06")
