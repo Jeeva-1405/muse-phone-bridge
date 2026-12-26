@@ -14,6 +14,18 @@
          server is not killed while the phone sleeps. -->
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
+    <!-- Package visibility (Android 11+): without this,
+         getLaunchIntentForPackage returns null for installed apps the
+         app cannot see, so /api/open_app failed for every package
+         including Chrome and YouTube. Declaring the launcher intent
+         lets the app resolve launcher apps. No QUERY_ALL_PACKAGES. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
