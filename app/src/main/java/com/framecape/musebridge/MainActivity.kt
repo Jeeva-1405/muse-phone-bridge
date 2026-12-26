@@ -66,6 +66,11 @@ class MainActivity : AppCompatActivity() {
 
         startStopButton.setOnClickListener {
             if (BridgeService.running) {
+                // The user's explicit Stop is the only thing that
+                // clears the wanted flag and cancels the watchdog;
+                // a system kill must not do either (see BridgeService).
+                ServerWanted.set(this, false)
+                Watchdog.cancel(this)
                 stopService(Intent(this, BridgeService::class.java))
             } else {
                 if (!TokenStore.hasToken(this)) {

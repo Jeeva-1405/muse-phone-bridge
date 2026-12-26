@@ -36,6 +36,12 @@
             android:exported="false"
             android:foregroundServiceType="dataSync" />
 
+        <!-- Watchdog: restarts the server if it was wanted but is not
+             running (system kill / swipe from recents). Not exported. -->
+        <receiver
+            android:name=".WatchdogReceiver"
+            android:exported="false" />
+
         <!-- Accessibility service: the eyes and hands. This is what lets
              the app read the screen and tap/type on it. It must be
              enabled by the user in Settings > Accessibility. -->

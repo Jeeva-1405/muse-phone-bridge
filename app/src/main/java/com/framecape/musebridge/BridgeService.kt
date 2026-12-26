@@ -8,6 +8,7 @@ import android.content.Intent
 import android.os.Build
 import android.os.IBinder
 import androidx.core.app.NotificationCompat
+import androidx.core.content.ContextCompat
 
 /**
  * Foreground service hosting the HTTP control server.
@@ -32,6 +33,13 @@ class BridgeService : Service() {
     private var server: BridgeHttpServer? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (server != null) {
+            // Already running (e.g. START tapped twice quickly): do not
+            // create a second server — the second bind would fail with
+            // the port in use, and its stopSelf() would kill the first
+            // server too.
+            return START_STICKY
+        }
         val token = TokenStore.getToken(this)
         if (token.isNullOrBlank()) {
             AppLog.add("Cannot start: no token saved yet. Save a token first.")
@@ -54,12 +62,33 @@ class BridgeService : Service() {
             running = true
             listenAddress = "$host:$PORT"
             AppLog.add("Bridge running on $host:$PORT (token required)")
+            // The user wants the server: remember it, and arm the
+            // watchdog so a system kill restarts it.
+            ServerWanted.set(this, true)
+            Watchdog.schedule(this)
             START_STICKY
         } catch (e: Exception) {
             AppLog.add("Failed to start server: ${e.message}")
             stopSelf()
             START_NOT_STICKY
         }
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // The app was swiped from recents: Android kills the service
+        // with the task. Restart it if the user still wants the server
+        // (the watchdog alarm, already armed, retries within a minute
+        // even if this restart is cut short).
+        if (ServerWanted.isWanted(this)) {
+            try {
+                ContextCompat.startForegroundService(
+                    this, Intent(this, BridgeService::class.java)
+                )
+            } catch (e: Exception) {
+                AppLog.add("Restart after task removal failed (${e.message}); watchdog will retry")
+            }
+        }
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
@@ -72,6 +101,10 @@ class BridgeService : Service() {
         running = false
         listenAddress = null
         AppLog.add("Bridge stopped")
+        // Deliberately do NOT cancel the watchdog or clear the wanted
+        // flag here: onDestroy also runs when the system kills the
+        // service, and in that case the watchdog must restart it.
+        // Only the user's explicit Stop (MainActivity) cancels it.
         super.onDestroy()
     }
 
