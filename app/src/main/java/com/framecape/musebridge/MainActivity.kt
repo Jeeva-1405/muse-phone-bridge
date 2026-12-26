@@ -155,11 +155,15 @@ class MainActivity : AppCompatActivity() {
     private fun isAccessibilityEnabled(): Boolean {
         val am = getSystemService(ACCESSIBILITY_SERVICE) as AccessibilityManager
         val enabled = am.getEnabledAccessibilityServiceList(
-            AccessibilityServiceInfo.FEEDBACK_GENERIC
+            AccessibilityServiceInfo.FEEDBACK_ALL_MASK
         )
+        // AccessibilityServiceInfo.id is the SHORT flattened name
+        // ("com.framecape.musebridge/.BridgeAccessibilityService"),
+        // so compare against flattenToShortString, not flattenToString
+        // (which gives the long form and never matches).
         val mine = ComponentName(
             this, BridgeAccessibilityService::class.java
-        ).flattenToString()
+        ).flattenToShortString()
         return enabled.any { it.id == mine }
     }
 
