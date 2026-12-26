@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Muse Bridge</string>
+    <string name="accessibility_service_description">Lets Muse see your screen and tap, swipe and type on it, only while you have the bridge server running. Nothing is sent anywhere except to Muse over your own private network.</string>
+</resources>

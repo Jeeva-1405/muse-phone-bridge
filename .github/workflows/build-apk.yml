@@ -1,0 +1,29 @@
+name: Build APK
+
+# Builds the debug APK on GitHub Actions and uploads it as an artifact.
+# Local Gradle builds do not work on the build VM (no JDK/Android SDK),
+# so this workflow is the way the APK is produced. Download it from the
+# "Artifacts" section of a run, or with: gh run download -n muse-phone-bridge-apk
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v3
+      - name: Build debug APK
+        run: gradle :app:assembleDebug --stacktrace
+      - uses: actions/upload-artifact@v4
+        with:
+          name: muse-phone-bridge-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
