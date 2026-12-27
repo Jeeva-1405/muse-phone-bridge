@@ -2,6 +2,8 @@ package com.framecape.musebridge
 
 import android.graphics.Rect
 import android.view.accessibility.AccessibilityNodeInfo
+import org.json.JSONArray
+import org.json.JSONObject
 
 /**
  * One on-screen element, in the same shape as the ADB leg's observe
@@ -71,4 +73,34 @@ fun formatScreen(
     }
     lines.add("</screen>")
     return lines.joinToString("\n")
+}
+
+/**
+ * Compact screen: one line per element, in the same shape as
+ * formatScreen's lines but without the <screen> wrapper. The element
+ * list from flattenTree already contains ONLY labelled (non-empty
+ * text or description) or clickable elements, so this is exactly the
+ * "labelled or clickable, one line each" view every response returns.
+ */
+fun compactScreenLines(elements: List<UiElement>): List<String> {
+    return elements.map { el ->
+        val label = el.text.ifEmpty { el.desc }
+        val desc = if (el.desc.isNotEmpty() && el.text.isNotEmpty()) " desc=\"${el.desc}\"" else ""
+        val click = if (el.clickable) " clickable" else ""
+        "${el.id} ${el.cls} \"$label\"$desc @${el.x},${el.y}$click"
+    }
+}
+
+/** Compact screen as JSON: {"app", "size", "screen": [one line each]}. */
+fun compactScreenJson(
+    app: String,
+    size: String,
+    elements: List<UiElement>
+): JSONObject {
+    val arr = JSONArray()
+    for (line in compactScreenLines(elements)) arr.put(line)
+    return JSONObject()
+        .put("app", app)
+        .put("size", size)
+        .put("screen", arr)
 }

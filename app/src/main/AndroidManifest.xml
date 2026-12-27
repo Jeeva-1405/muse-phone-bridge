@@ -24,6 +24,9 @@
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.LAUNCHER" />
         </intent>
+        <!-- send_whatsapp opens a wa.me link in WhatsApp: declare it so
+             the ACTION_VIEW intent can resolve to the app. -->
+        <package android:name="com.whatsapp" />
     </queries>
 
     <application

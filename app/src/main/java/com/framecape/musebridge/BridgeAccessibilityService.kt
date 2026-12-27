@@ -35,6 +35,10 @@ class BridgeAccessibilityService : AccessibilityService() {
             private set
     }
 
+    /** Uptime (ms) of the last accessibility event, for the settle wait. */
+    @Volatile
+    private var lastEventAt: Long = 0L
+
     override fun onServiceConnected() {
         super.onServiceConnected()
         instance = this
@@ -42,8 +46,11 @@ class BridgeAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        // We poll the windows on demand (observe), so events are only
-        // used to know the screen changed. Nothing to do here.
+        // Record the event time: this is what the settle wait watches.
+        // Events fire whenever the screen changes (a tap landing, a
+        // page loading, a keyboard appearing), so "no event for 300 ms"
+        // means the screen has stopped moving.
+        lastEventAt = android.os.SystemClock.uptimeMillis()
     }
 
     override fun onInterrupt() {}
@@ -81,6 +88,39 @@ class BridgeAccessibilityService : AccessibilityService() {
         return ref.get() as T
     }
 
+    /**
+     * Wait until accessibility events stop for [quietMs] (default
+     * 300 ms), or [timeoutMs] (default 3 s) passes. This replaces
+     * fixed sleeps after an action: instead of guessing how long a
+     * screen takes to settle, we watch for the screen to actually
+     * stop changing. A short grace (100 ms) first lets the action's
+     * own first event arrive, so we never return instantly before
+     * the screen has had a chance to move. Returns true when the
+     * screen went quiet, false on timeout (the caller proceeds
+     * anyway — a timeout is not an error, the screen may just be
+     * animating).
+     */
+    fun waitForSettle(quietMs: Long = 300, timeoutMs: Long = 3000): Boolean {
+        val start = android.os.SystemClock.uptimeMillis()
+        try {
+            Thread.sleep(100)
+        } catch (e: InterruptedException) {
+            // Continue to the quiet check.
+        }
+        while (true) {
+            val quietFor = android.os.SystemClock.uptimeMillis() - lastEventAt
+            if (quietFor >= quietMs) return true
+            if (android.os.SystemClock.uptimeMillis() - start >= timeoutMs) {
+                return false
+            }
+            try {
+                Thread.sleep(50)
+            } catch (e: InterruptedException) {
+                return false
+            }
+        }
+    }
+
     /** Screen size as "1080x2400". */
     fun screenSize(): String {
         val dm = resources.displayMetrics
@@ -114,6 +154,28 @@ class BridgeAccessibilityService : AccessibilityService() {
             if (found != null) return found
         }
         return null
+    }
+
+    /**
+     * All elements whose text or content description contains [query]
+     * (case-insensitive substring). The caller decides what to do with
+     * them: exactly one means act on it, several means return the list
+     * instead of guessing, none means report "not found".
+     */
+    fun findMatches(query: String): List<UiElement> {
+        val (elements, _, _) = dumpScreen()
+        val q = query.lowercase()
+        if (q.isBlank()) return emptyList()
+        return elements.filter { el ->
+            el.text.lowercase().contains(q) ||
+                el.desc.lowercase().contains(q)
+        }
+    }
+
+    /** The foreground package name, or "unknown". */
+    fun foregroundPackage(): String {
+        val (_, app, _) = dumpScreen()
+        return app
     }
 
     /** Tap an element by its id from the last dump. */
@@ -154,6 +216,41 @@ class BridgeAccessibilityService : AccessibilityService() {
         return runGesture(path, durationMs.coerceIn(50, 5000))
     }
 
+    /**
+     * Swipe repeatedly in [direction] ("down", "up", "left", "right")
+     * until an element matching [text] appears, or [maxSwipes] runs
+     * out. Each swipe covers 70% of the screen in that direction and
+     * waits for the screen to settle before looking. Returns the
+     * matching element and how many swipes it took, or (null, swipes)
+     * when the text never appeared.
+     */
+    fun scrollUntil(
+        text: String,
+        direction: String,
+        maxSwipes: Int
+    ): Pair<UiElement?, Int> {
+        val dm = resources.displayMetrics
+        val w = dm.widthPixels
+        val h = dm.heightPixels
+        val (x1, y1, x2, y2) = when (direction.lowercase()) {
+            "up" -> listOf(w / 2, (h * 0.3).toInt(), w / 2, (h * 0.7).toInt())
+            "left" -> listOf((w * 0.7).toInt(), h / 2, (w * 0.3).toInt(), h / 2)
+            "right" -> listOf((w * 0.3).toInt(), h / 2, (w * 0.7).toInt(), h / 2)
+            else -> listOf(w / 2, (h * 0.7).toInt(), w / 2, (h * 0.3).toInt())
+        }
+        // Check the current screen first — the target may already be
+        // visible with no swipe at all.
+        var found = findMatches(text).firstOrNull()
+        var used = 0
+        while (found == null && used < maxSwipes.coerceIn(0, 50)) {
+            if (!swipe(x1, y1, x2, y2, 300)) break
+            used++
+            waitForSettle()
+            found = findMatches(text).firstOrNull()
+        }
+        return found to used
+    }
+
     private fun runGesture(path: Path, durationMs: Long): Boolean {
         val latch = CountDownLatch(1)
         val ok = AtomicBoolean(false)
@@ -182,10 +279,10 @@ class BridgeAccessibilityService : AccessibilityService() {
     fun typeText(text: String, x: Int?, y: Int?): Boolean {
         if (x != null && y != null) {
             tapAt(x, y)
-            Thread.sleep(300)
+            waitForSettle()
         }
         val node = onMain(5000) { findFocusedEditable() } ?: return false
-        return try {
+        val done = try {
             onMain(5000) {
                 node.refresh()
                 val args = android.os.Bundle().apply {
@@ -199,6 +296,35 @@ class BridgeAccessibilityService : AccessibilityService() {
         } catch (e: Exception) {
             false
         }
+        if (done) waitForSettle()
+        return done
+    }
+
+    /**
+     * Type into a specific field element (found by id or by its label):
+     * tap it to focus, then set the text. Returns false when the field
+     * cannot be focused or has no editable node.
+     */
+    fun typeIntoField(field: UiElement, text: String): Boolean {
+        tapAt(field.x, field.y)
+        waitForSettle()
+        val node = onMain(5000) { findFocusedEditable() } ?: return false
+        val done = try {
+            onMain(5000) {
+                node.refresh()
+                val args = android.os.Bundle().apply {
+                    putCharSequence(
+                        AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE,
+                        text
+                    )
+                }
+                node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            }
+        } catch (e: Exception) {
+            false
+        }
+        if (done) waitForSettle()
+        return done
     }
 
     private fun findFocusedEditable(): AccessibilityNodeInfo? {
@@ -288,10 +414,33 @@ class BridgeAccessibilityService : AccessibilityService() {
     }
 
     /**
-     * Screenshot (Android 11+ only). Calls back with PNG bytes, or null
-     * when the platform refuses / the API is unavailable.
+     * Open a URL / deep link with an ACTION_VIEW intent — a web link
+     * opens in the browser, a wa.me link opens WhatsApp to that chat,
+     * an app deep link opens its app. When [packageName] is given, the
+     * intent is restricted to that app. Returns false when nothing can
+     * handle the link. The caller checks what actually opened; this
+     * only fires the intent.
      */
-    fun takeScreenshotPng(callback: (ByteArray?) -> Unit) {
+    fun openLink(uri: String, packageName: String?): Boolean {
+        return try {
+            val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(uri))
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            if (!packageName.isNullOrBlank()) intent.setPackage(packageName)
+            startActivity(intent)
+            true
+        } catch (e: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Screenshot (Android 11+ only). Calls back with a software
+     * bitmap, or null when the platform refuses / the API is
+     * unavailable. The bitmap is the full-resolution screen; callers
+     * downscale it before encoding (a screenshot is only a fallback
+     * for when the element list is not enough, so it should stay small).
+     */
+    fun takeScreenshotBitmap(callback: (android.graphics.Bitmap?) -> Unit) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
             callback(null)
             return
@@ -320,17 +469,7 @@ class BridgeAccessibilityService : AccessibilityService() {
                             )
                             hwBitmap.recycle()
                             buffer.close()
-                            if (bitmap == null) {
-                                callback(null)
-                                return
-                            }
-                            val out = ByteArrayOutputStream()
-                            bitmap.compress(
-                                android.graphics.Bitmap.CompressFormat.PNG,
-                                100, out
-                            )
-                            bitmap.recycle()
-                            callback(out.toByteArray())
+                            callback(bitmap)
                         } catch (e: Exception) {
                             callback(null)
                         }
@@ -343,6 +482,82 @@ class BridgeAccessibilityService : AccessibilityService() {
             )
         } catch (e: Exception) {
             callback(null)
+        }
+    }
+
+    /**
+     * Screenshot as a downscaled JPEG (default: max 720 px wide,
+     * quality 75). A JPEG at that size is a fraction of the PNG, and
+     * screenshots are only a fallback for when the element list is
+     * not enough — so small is the point. Calls back with the JPEG
+     * bytes, or null when unavailable.
+     */
+    fun takeScreenshotJpeg(
+        maxWidth: Int,
+        quality: Int,
+        callback: (ByteArray?) -> Unit
+    ) {
+        takeScreenshotBitmap { bitmap ->
+            if (bitmap == null) {
+                callback(null)
+                return@takeScreenshotBitmap
+            }
+            try {
+                val w = bitmap.width
+                val h = bitmap.height
+                val scaled = if (w > maxWidth.coerceIn(120, 1920)) {
+                    val ratio = maxWidth.toFloat() / w.toFloat()
+                    android.graphics.Bitmap.createScaledBitmap(
+                        bitmap,
+                        maxWidth,
+                        (h * ratio).toInt().coerceAtLeast(1),
+                        true
+                    )
+                } else {
+                    bitmap
+                }
+                val out = ByteArrayOutputStream()
+                scaled.compress(
+                    android.graphics.Bitmap.CompressFormat.JPEG,
+                    quality.coerceIn(10, 95), out
+                )
+                if (scaled !== bitmap) scaled.recycle()
+                bitmap.recycle()
+                callback(out.toByteArray())
+            } catch (e: Exception) {
+                try {
+                    bitmap.recycle()
+                } catch (ignored: Exception) {
+                    // Best effort.
+                }
+                callback(null)
+            }
+        }
+    }
+
+    /** Screenshot as a full-resolution PNG (kept for compatibility). */
+    fun takeScreenshotPng(callback: (ByteArray?) -> Unit) {
+        takeScreenshotBitmap { bitmap ->
+            if (bitmap == null) {
+                callback(null)
+                return@takeScreenshotBitmap
+            }
+            try {
+                val out = ByteArrayOutputStream()
+                bitmap.compress(
+                    android.graphics.Bitmap.CompressFormat.PNG,
+                    100, out
+                )
+                bitmap.recycle()
+                callback(out.toByteArray())
+            } catch (e: Exception) {
+                try {
+                    bitmap.recycle()
+                } catch (ignored: Exception) {
+                    // Best effort.
+                }
+                callback(null)
+            }
         }
     }
 }

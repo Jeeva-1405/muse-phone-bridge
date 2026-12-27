@@ -34,11 +34,12 @@ class BridgeService : Service() {
             private set
     }
 
-    private var server: BridgeHttpServer? = null
+    /** One HTTP server per bind address (Tailscale + localhost). */
+    private var servers: List<BridgeHttpServer> = emptyList()
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         AppLog.init(this)
-        if (server != null) {
+        if (servers.isNotEmpty()) {
             // Already running (e.g. START tapped twice quickly): do not
             // create a second server — the second bind would fail with
             // the port in use, and its stopSelf() would kill the first
@@ -51,18 +52,26 @@ class BridgeService : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        // Bind the wildcard, not one picked IP. Binding only the
-        // Tailscale address did not serve requests over Tailscale:
-        // on 2026-12-26 the VM's /health requests got "Empty reply
-        // from server" while the app claimed to be bound to the
-        // Tailscale IP — the connection was accepted somewhere in
-        // the Tailscale stack but never reached NanoHTTPD. The
-        // wildcard listens on every interface (Tailscale, Wi-Fi,
-        // loopback), so it answers however the request is forwarded.
-        // The phone has no public IP, so this is still private-network
-        // only; the bearer token check is unchanged.
-        val addresses = allIPv4Addresses()
-        val display = addresses.firstOrNull() ?: "0.0.0.0"
+        // Bind explicitly, never 0.0.0.0. Two listeners on the same
+        // port: the Tailscale address (found by interface NAME —
+        // "tailscale0" — because a carrier CGNAT address is also
+        // 100.64/10 and binding to that instead of the real Tailscale
+        // address is the likely reason binding to "the Tailscale IP"
+        // did not answer on 2026-12-26) plus localhost. When Tailscale
+        // is not connected, the Wi-Fi address takes its place so the
+        // app still works on home Wi-Fi. Binding two sockets to the
+        // same port on different addresses does not conflict; each
+        // only answers traffic for its own address. The phone has no
+        // public IP, and the bearer token check is unchanged.
+        val bindAddresses = ArrayList<String>()
+        val tailscale = tailscaleIPv4Address()
+        if (tailscale != null) {
+            bindAddresses.add(tailscale)
+        } else {
+            primaryIPv4Address()?.let { bindAddresses.add(it) }
+        }
+        bindAddresses.add("127.0.0.1")
+        val display = bindAddresses.firstOrNull() ?: "127.0.0.1"
         createChannel()
         val notification = NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle("Muse Bridge running")
@@ -72,11 +81,18 @@ class BridgeService : Service() {
             .build()
         startForeground(NOTIFICATION_ID, notification)
         return try {
-            val http = BridgeHttpServer("0.0.0.0", PORT, token, this)
-            http.start()
-            server = http
+            val started = ArrayList<BridgeHttpServer>()
+            // Publish the list before binding, so the catch below (and
+            // onDestroy) stops a half-started set if a later bind fails.
+            servers = started
+            for (host in bindAddresses) {
+                val http = BridgeHttpServer(host, PORT, token, this)
+                http.start()
+                started.add(http)
+                AppLog.add("Bridge listening on $host:$PORT")
+            }
             running = true
-            listenAddresses = addresses.map { "$it:$PORT" }
+            listenAddresses = bindAddresses.map { "$it:$PORT" }
             listenAddress = listenAddresses.firstOrNull()
             AppLog.add(
                 "Bridge running on ${listenAddresses.joinToString(", ")} (token required)"
@@ -88,6 +104,14 @@ class BridgeService : Service() {
             START_STICKY
         } catch (e: Exception) {
             AppLog.add("Failed to start server: ${e.message}")
+            for (http in servers) {
+                try {
+                    http.stop()
+                } catch (ignored: Exception) {
+                    // Best effort.
+                }
+            }
+            servers = emptyList()
             stopSelf()
             START_NOT_STICKY
         }
@@ -111,12 +135,14 @@ class BridgeService : Service() {
     }
 
     override fun onDestroy() {
-        try {
-            server?.stop()
-        } catch (e: Exception) {
-            // Best effort.
+        for (http in servers) {
+            try {
+                http.stop()
+            } catch (e: Exception) {
+                // Best effort.
+            }
         }
-        server = null
+        servers = emptyList()
         running = false
         listenAddress = null
         listenAddresses = emptyList()

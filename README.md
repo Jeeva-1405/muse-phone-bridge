@@ -15,19 +15,43 @@ it, the same way Mickey exposes the laptop.
   and enabled the Accessibility service. Stop the server (or turn the
   service off) and Muse cannot reach the phone at all.
 
-## What it does
+## What it does (v0.2.0 — the low-latency upgrade)
 
 - `observe` — the screen as a numbered list of UI elements (text,
   same shape as the laptop leg's observe), plus screen size and the
   foreground app.
 - `tap` / `swipe` / `type` / `key` (Back, Home, Enter, …) / `back` /
   `home` / `open_app` / `screenshot` — the same actions as the laptop.
+- `run_steps` — a whole list of steps in one call, in order, stopping
+  at the first failure and saying which step failed. Each step can
+  carry an `expect` (text that must appear, with a timeout). This is
+  the fast way to do multi-step tasks: one call instead of one model
+  turn per action.
+- `tap_text` / `type_into` / `scroll_until` — find by label instead of
+  by id. When several elements match, they return the list instead of
+  guessing.
+- `open_link` — open a URL or deep link (ACTION_VIEW).
+- `send_whatsapp` — one call: open the wa.me link, verify the chat
+  opened and the message input holds exactly the message, then tap
+  Send. Only for a message the user explicitly asked for.
+- Recipes — save a successful `run_steps` sequence under a name (with
+  `{{variables}}`) and replay it with one call.
+- After every action the phone waits until accessibility events stop
+  for 300 ms (max 3 s) instead of sleeping a fixed time, and every
+  response returns the compact screen (labelled or clickable elements,
+  one line each) plus how long the request took (`ms`).
+- Screenshots are downscaled JPEGs by default (PNG on request).
 - A safety gate: tapping a button labelled send / pay / buy / delete /
   submit (and similar) is refused unless the human confirmed that exact
-  step first. A refusal means "ask the human in chat".
+  step first. The gate applies inside `run_steps`, recipes and
+  `open_link` too. The one exception is `send_whatsapp`: the user's
+  explicit request to send a particular message counts as confirmation
+  for that message only. A refusal means "ask the human in chat".
 - Bearer-token auth on every request, and the server binds to the
-  Tailscale address when one exists, else the Wi-Fi address — never
-  the public internet. The token is stored encrypted on the phone.
+  Tailscale address (found by interface name, `tailscale0`) plus
+  localhost — never 0.0.0.0, never the public internet. When Tailscale
+  is not connected, the Wi-Fi address takes its place. The token is
+  stored encrypted on the phone.
 
 ## How Muse drives it
 
@@ -96,6 +120,7 @@ service off. Either one cuts Muse off immediately.
 - Typing uses the proper text-setting action, so it handles Unicode
   better than `adb input text` does.
 - This is a debug build (not a Play release): it is signed with a
-  debug key, it is not on the Play Store, and it has not been tested
-  on a real phone yet — only built on GitHub Actions. The first
-  install on the real phone is the real test.
+  debug key and it is not on the Play Store. v0.1.0 was installed and
+  verified on the real phone on 2026-12-27 (open_app, taps and typing
+  all work); v0.2.0 has not been run on real hardware yet — install it
+  and check the server answers before relying on it.
