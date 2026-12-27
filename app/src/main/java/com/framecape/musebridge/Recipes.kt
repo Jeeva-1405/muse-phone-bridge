@@ -103,7 +103,7 @@ object RecipeStore {
     private fun substituteValue(value: Any?, values: Map<String, String>): Any? {
         return when (value) {
             is String -> {
-                var text = value
+                var text: String = value
                 val pattern = Regex("\\{\\{\\s*([A-Za-z0-9_]+)\\s*\\}\\}")
                 for (match in pattern.findAll(value)) {
                     val name = match.groupValues[1]
