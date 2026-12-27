@@ -15,7 +15,7 @@ it, the same way Mickey exposes the laptop.
   and enabled the Accessibility service. Stop the server (or turn the
   service off) and Muse cannot reach the phone at all.
 
-## What it does (v0.2.0 — the low-latency upgrade)
+## What it does (v0.2.1 — the Tailscale bind fix)
 
 - `observe` — the screen as a numbered list of UI elements (text,
   same shape as the laptop leg's observe), plus screen size and the
@@ -48,9 +48,16 @@ it, the same way Mickey exposes the laptop.
   explicit request to send a particular message counts as confirmation
   for that message only. A refusal means "ask the human in chat".
 - Bearer-token auth on every request, and the server binds to the
-  Tailscale address (found by interface name, `tailscale0`) plus
-  localhost — never 0.0.0.0, never the public internet. When Tailscale
-  is not connected, the Wi-Fi address takes its place. The token is
+  Tailscale address plus localhost — never 0.0.0.0, never the public
+  internet. The Tailscale address is found by interface name
+  (`tailscale0` / `tun*`) or a 100.64/10 address that is not on a
+  mobile-data interface. When Tailscale is not connected, the Wi-Fi
+  address takes its place. If the TUN interface is not visible to
+  the app at all (as on this phone in v0.2.0, when the server bound
+  Wi-Fi only and was unreachable over Tailscale), the app offers a
+  manual "Tailscale IP" field: type the IP from the Tailscale app
+  and restart the server. `/health` reports the detected Tailscale
+  IP, the listen addresses and every network interface. The token is
   stored encrypted on the phone.
 
 ## How Muse drives it
@@ -122,5 +129,9 @@ service off. Either one cuts Muse off immediately.
 - This is a debug build (not a Play release): it is signed with a
   debug key and it is not on the Play Store. v0.1.0 was installed and
   verified on the real phone on 2026-12-27 (open_app, taps and typing
-  all work); v0.2.0 has not been run on real hardware yet — install it
-  and check the server answers before relying on it.
+  all work). v0.2.0 was installed but its server was unreachable over
+  Tailscale (auto-detection returned null, so it bound Wi-Fi only);
+  v0.2.1 fixes that with a manual Tailscale IP override and better
+  detection — install it, set the override to the IP in the
+  Tailscale app if the address line shows no 100.x address, restart
+  the server, and check it answers before relying on it.

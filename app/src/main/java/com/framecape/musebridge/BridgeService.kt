@@ -53,21 +53,46 @@ class BridgeService : Service() {
             return START_NOT_STICKY
         }
         // Bind explicitly, never 0.0.0.0. Two listeners on the same
-        // port: the Tailscale address (found by interface NAME —
-        // "tailscale0" — because a carrier CGNAT address is also
-        // 100.64/10 and binding to that instead of the real Tailscale
-        // address is the likely reason binding to "the Tailscale IP"
-        // did not answer on 2026-12-26) plus localhost. When Tailscale
+        // port: the Tailscale address plus localhost. When Tailscale
         // is not connected, the Wi-Fi address takes its place so the
         // app still works on home Wi-Fi. Binding two sockets to the
         // same port on different addresses does not conflict; each
         // only answers traffic for its own address. The phone has no
         // public IP, and the bearer token check is unchanged.
+        //
+        // The Tailscale address is found in this order:
+        //  1. The manual override (BridgeSettings) — the user types
+        //     the IP from the Tailscale app. This is the reliable
+        //     path: on this phone the TUN interface is not visible
+        //     to NetworkInterface.getNetworkInterfaces(), so
+        //     auto-detection returned null on 2026-12-27 and the
+        //     server bound Wi-Fi only, unreachable over Tailscale.
+        //  2. Auto-detection (tailscaleIPv4Address): a tailscale- or
+        //     tun-named interface, else a 100.64/10 address that is
+        //     not on a mobile-data interface (carrier CGNAT).
+        //  3. The Wi-Fi address, when neither of the above finds one.
+        //
+        // Log every interface first: the list is the evidence for
+        // why detection did or did not find Tailscale, and it is
+        // also exposed in /health.
+        for (ni in listNetworkInterfaces()) {
+            AppLog.add(
+                "netif ${ni.name} up=${ni.up} ips=${ni.ips.joinToString(",")}"
+            )
+        }
         val bindAddresses = ArrayList<String>()
-        val tailscale = tailscaleIPv4Address()
+        val override = BridgeSettings.getTailscaleIp(this)
+        val tailscale = if (override != null) {
+            AppLog.add("Using manual Tailscale IP override: $override")
+            override
+        } else {
+            tailscaleIPv4Address()
+        }
         if (tailscale != null) {
             bindAddresses.add(tailscale)
+            AppLog.add("Tailscale address for bind: $tailscale")
         } else {
+            AppLog.add("No Tailscale address detected; falling back to Wi-Fi")
             primaryIPv4Address()?.let { bindAddresses.add(it) }
         }
         bindAddresses.add("127.0.0.1")

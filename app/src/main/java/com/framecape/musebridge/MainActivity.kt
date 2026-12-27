@@ -34,6 +34,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var addressText: TextView
     private lateinit var checksText: TextView
     private lateinit var tokenInput: EditText
+    private lateinit var tailscaleIpInput: EditText
     private lateinit var startStopButton: Button
     private lateinit var logText: TextView
 
@@ -45,6 +46,7 @@ class MainActivity : AppCompatActivity() {
         addressText = findViewById(R.id.addressText)
         checksText = findViewById(R.id.checksText)
         tokenInput = findViewById(R.id.tokenInput)
+        tailscaleIpInput = findViewById(R.id.tailscaleIpInput)
         startStopButton = findViewById(R.id.startStopButton)
         logText = findViewById(R.id.logText)
 
@@ -61,6 +63,30 @@ class MainActivity : AppCompatActivity() {
             tokenInput.text.clear()
             AppLog.add("Token saved (change it anytime)")
             Toast.makeText(this, "Token saved", Toast.LENGTH_SHORT).show()
+            refreshStatus()
+        }
+
+        findViewById<Button>(R.id.saveTailscaleIpButton).setOnClickListener {
+            val ip = tailscaleIpInput.text.toString().trim()
+            if (ip.isEmpty()) {
+                BridgeSettings.clearTailscaleIp(this)
+                AppLog.add("Tailscale IP override cleared (auto-detect)")
+                Toast.makeText(
+                    this, "Override cleared — auto-detect", Toast.LENGTH_SHORT
+                ).show()
+            } else if (!BridgeSettings.isValidIpv4(ip)) {
+                Toast.makeText(
+                    this, "Not a valid IPv4 address", Toast.LENGTH_SHORT
+                ).show()
+                return@setOnClickListener
+            } else {
+                BridgeSettings.setTailscaleIp(this, ip)
+                AppLog.add("Tailscale IP override saved: $ip (restart the server)")
+                Toast.makeText(
+                    this, "Saved — restart the server to use it",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
             refreshStatus()
         }
 
@@ -158,8 +184,19 @@ class MainActivity : AppCompatActivity() {
                 "Background running: allowed"
             else "Background running: not allowed — tap button 2"
         )
+        BridgeSettings.getTailscaleIp(this)?.let {
+            checks.add("Tailscale IP override: $it")
+        }
         checksText.text = "Checks: " + checks.joinToString(" · ")
         startStopButton.text = if (running) "Stop server" else "Start server"
+        // Prefill the override field with the saved value, unless the
+        // user is typing a different one right now.
+        val saved = BridgeSettings.getTailscaleIp(this) ?: ""
+        if (tailscaleIpInput.text.toString() != saved &&
+            !tailscaleIpInput.hasFocus()
+        ) {
+            tailscaleIpInput.setText(saved)
+        }
     }
 
     private fun isAccessibilityEnabled(): Boolean {

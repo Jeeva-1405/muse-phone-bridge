@@ -82,7 +82,7 @@ class BridgeHttpServer(
 ) : NanoHTTPD(host, port) {
 
     companion object {
-        const val VERSION = "0.2.0"
+        const val VERSION = "0.2.1"
         val RISKY_WORDS = listOf(
             "send", "pay", "buy", "purchase", "checkout",
             "delete", "remove", "uninstall", "transfer", "submit"
@@ -141,6 +141,9 @@ class BridgeHttpServer(
                     .put("app", "muse-phone-bridge")
                     .put("version", VERSION)
                     .put("ms", elapsed(started))
+                    .put("tailscale_ip", tailscaleIPv4Address() ?: JSONObject.NULL)
+                    .put("listen", JSONArray(BridgeService.listenAddresses))
+                    .put("interfaces", networkInterfacesJson())
             )
         }
         if (!uri.startsWith("/api/")) {
@@ -1125,37 +1128,101 @@ fun isTailscaleAddress(ip: String): Boolean {
     return parts.getOrNull(0) == "100" && second in 64..127
 }
 
-/**
- * The phone's Tailscale IPv4 address, found by interface NAME
- * (Tailscale's interface is "tailscale0"), not by the 100.64/10
- * range alone. The range alone is not reliable: a mobile carrier's
- * CGNAT address is also 100.64/10, and binding to that instead of
- * the real Tailscale address is the likely reason binding to "the
- * Tailscale IP" did not answer on 2026-12-26. Falls back to the
- * first 100.64/10 address when no tailscale-named interface exists.
- */
-fun tailscaleIPv4Address(): String? {
+/** One network interface, for diagnostics (name, up/down, IPv4 addresses). */
+data class NetIf(val name: String, val up: Boolean, val ips: List<String>)
+
+/** Every network interface, up or down — the TUN interface is not always enumerable, so the caller must see the full list. */
+fun listNetworkInterfaces(): List<NetIf> {
+    val out = ArrayList<NetIf>()
     try {
         val ifaces = NetworkInterface.getNetworkInterfaces()
-        var fallback: String? = null
+        while (ifaces.hasMoreElements()) {
+            val ni = ifaces.nextElement()
+            val ips = ArrayList<String>()
+            for (addr in ni.inetAddresses) {
+                if (addr is Inet4Address) ips.add(addr.hostAddress ?: continue)
+            }
+            out.add(NetIf(ni.name, ni.isUp, ips))
+        }
+    } catch (e: Exception) {
+        // Ignore; the caller shows what it got.
+    }
+    return out
+}
+
+/** The interface list as JSON, for /health and the app log. */
+fun networkInterfacesJson(): JSONArray {
+    val arr = JSONArray()
+    for (ni in listNetworkInterfaces()) {
+        val obj = JSONObject()
+        obj.put("name", ni.name)
+        obj.put("up", ni.up)
+        val ips = JSONArray()
+        for (ip in ni.ips) ips.put(ip)
+        obj.put("ips", ips)
+        arr.put(obj)
+    }
+    return arr
+}
+
+/** True for a mobile-data interface (rmnet/ccmni/wwan/pdp) — its 100.64/10 address is carrier CGNAT, never Tailscale. */
+fun isMobileDataInterface(name: String): Boolean {
+    val n = name.lowercase()
+    return n.startsWith("rmnet") || n.startsWith("ccmni") ||
+        n.startsWith("wwan") || n.startsWith("pdp") ||
+        n.contains("rmnet")
+}
+
+/** True for a TUN interface (Tailscale's, or a generic tun device). */
+fun isTunInterface(name: String): Boolean {
+    val n = name.lowercase()
+    return n.contains("tailscale") || n.startsWith("tun")
+}
+
+/**
+ * The phone's Tailscale IPv4 address, robustly.
+ *
+ * Priority:
+ *  1. An IPv4 on an interface whose name contains "tailscale".
+ *  2. A 100.64/10 IPv4 on a TUN interface (name starts with "tun").
+ *  3. Any other 100.64/10 IPv4 NOT on a mobile-data interface, so a
+ *     carrier CGNAT address cannot shadow the real Tailscale IP.
+ *
+ * Returns null when no interface exposes a Tailscale address. That
+ * happens on this phone: the Tailscale TUN interface is not always
+ * visible to NetworkInterface.getNetworkInterfaces() in a third-party
+ * app, so the app also offers a manual Tailscale IP override (see
+ * BridgeSettings) — type the IP from the Tailscale app and the
+ * server binds it.
+ */
+fun tailscaleIPv4Address(): String? {
+    var tunCandidate: String? = null
+    var rangeCandidate: String? = null
+    try {
+        val ifaces = NetworkInterface.getNetworkInterfaces()
         while (ifaces.hasMoreElements()) {
             val ni = ifaces.nextElement()
             if (!ni.isUp || ni.isLoopback) continue
             for (addr in ni.inetAddresses) {
                 if (addr !is Inet4Address || addr.isLoopbackAddress) continue
                 val ip = addr.hostAddress ?: continue
-                if (ni.name.contains("tailscale", ignoreCase = true)) {
+                val name = ni.name
+                if (name.contains("tailscale", ignoreCase = true)) {
                     return ip
                 }
-                if (fallback == null && isTailscaleAddress(ip)) {
-                    fallback = ip
+                if (isTailscaleAddress(ip)) {
+                    if (isTunInterface(name) && tunCandidate == null) {
+                        tunCandidate = ip
+                    } else if (!isMobileDataInterface(name) && rangeCandidate == null) {
+                        rangeCandidate = ip
+                    }
                 }
             }
         }
-        return fallback
     } catch (e: Exception) {
-        return null
+        return tunCandidate ?: rangeCandidate
     }
+    return tunCandidate ?: rangeCandidate
 }
 
 /** The first non-loopback IPv4 that is not a Tailscale address (Wi-Fi). */
